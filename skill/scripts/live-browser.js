@@ -5780,8 +5780,8 @@
   // (count by the item root selector, texts by slot order), `condition` from
   // whether the branch's probe element is currently rendered, `text` from the
   // v1 index-zip run over the markup WITH control-flow regions stripped and
-  // the live tree WITH item elements excluded, so loop tokens can never shift
-  // slots again. `handler` props keep their no-op defaults.
+  // the live tree WITH item elements and rendered {#if} branches excluded, so
+  // block content can never shift slots again. `handler` props keep their no-op defaults.
   function buildSveltePropValuesV2(liveEl, manifest) {
     const contract = manifest.propContract || [];
     const values = {};
@@ -5832,8 +5832,8 @@
     }
 
     // Text props outside control flow: strip block regions from the source
-    // markup, exclude live text nodes inside any hydrated item element, then
-    // run the existing zip.
+    // markup, exclude live text nodes inside any hydrated item element or
+    // rendered {#if} branch, then run the existing zip.
     const textEntries = contract.filter((e) => e.kind === 'text' || e.kind === 'raw');
     if (textEntries.length > 0) {
       const strippedMarkup = stripSvelteBlockRegions(manifest.originalMarkup || '');
@@ -5841,7 +5841,11 @@
       if (sourceOriginal) {
         const excluded = [];
         for (const els of itemElsByProp.values()) excluded.push(...els);
-        const filteredLive = cloneWithoutElements(liveEl, excluded);
+        let filteredLive = cloneWithoutElements(liveEl, excluded);
+        if ((manifest.originalMarkup || '').includes('{#if')) {
+          if (filteredLive === liveEl) filteredLive = liveEl.cloneNode(true);
+          for (const node of findSvelteIfNodes(manifest.originalMarkup, filteredLive)) node.remove();
+        }
         const map = buildSvelteExpressionTextMap(sourceOriginal, filteredLive);
         for (const entry of textEntries) {
           const token = '{' + entry.expr + '}';
@@ -5872,10 +5876,10 @@
   // their CONTENT (it always renders) but lose their delimiter tokens, which
   // would otherwise consume live text slots in the zip and shift every
   // following expression.
-  function stripSvelteBlockRegions(markup) {
+  function stripSvelteBlockRegions(markup, kinds = ['each', 'if']) {
     let out = String(markup || '');
     out = stripSvelteKeyDelimiters(out);
-    for (const kind of ['each', 'if']) {
+    for (const kind of kinds) {
       const open = '{#' + kind;
       const close = '{/' + kind + '}';
       for (;;) {
@@ -5923,6 +5927,121 @@
       out = out.slice(0, start) + out.slice(openEnd);
     }
     return out.split('{/key}').join('');
+  }
+
+  // The nodes under liveRoot that the markup's {#if} regions rendered. Which
+  // branch rendered, if any, is not recorded in the DOM, so each parent's
+  // children are matched against every branch. A parent that fits no
+  // combination, or several that disagree, contributes nothing.
+  function findSvelteIfNodes(markup, liveRoot) {
+    const source = parseOriginalMarkupElement(markSvelteIfRegions(stripSvelteBlockRegions(markup, ['each'])));
+    const found = [];
+    const visit = (sourceEl, liveEl) => {
+      const items = svelteChildItems(sourceEl);
+      const match = items && matchSvelteChildren(items, Array.from(liveEl.childNodes).filter(isRenderedNode));
+      if (!match) return;
+      found.push(...match.ifNodes);
+      for (const [sourceChild, liveChild] of match.pairs) {
+        if (sourceChild.nodeType === 1) visit(sourceChild, liveChild);
+      }
+    };
+    if (source) visit(source, liveRoot);
+    return found;
+  }
+
+  // Swap {#if}, {:else if}, {:else} and {/if} for comments, which the HTML
+  // parser keeps in place. Expects {#each} regions stripped, so every {:else}
+  // belongs to an {#if}.
+  function markSvelteIfRegions(markup) {
+    let out = '';
+    for (let i = 0; i < markup.length;) {
+      const tag = /^\{(#if|:else|\/if)\b/.exec(markup.slice(i, i + 8));
+      if (!tag) { out += markup[i++]; continue; }
+      let depth = 0;
+      let end = i;
+      do {
+        if (markup[end] === '{') depth++;
+        else if (markup[end] === '}') depth--;
+        end++;
+      } while (depth > 0 && end < markup.length);
+      const isElseIf = tag[1] === ':else' && markup.slice(i + 6, end - 1).trim() !== '';
+      out += '<!--impeccable' + (isElseIf ? ':else-if' : tag[1]) + '-->';
+      i = end;
+    }
+    return out;
+  }
+
+  // An element's children in order, each {#if} region folded into
+  // { branches }. A region without an {:else} can also render nothing.
+  function svelteChildItems(sourceEl) {
+    const items = [];
+    const open = [];
+    let list = items;
+    for (const node of sourceEl.childNodes) {
+      const mark = node.nodeType === 8 ? node.nodeValue : '';
+      if (mark === 'impeccable#if') {
+        const region = { branches: [[]], hasElse: false, outer: list };
+        list.push(region);
+        open.push(region);
+        list = region.branches[0];
+      } else if (mark === 'impeccable:else' || mark === 'impeccable:else-if') {
+        const region = open[open.length - 1];
+        if (!region) return null;
+        if (mark === 'impeccable:else') region.hasElse = true;
+        list = [];
+        region.branches.push(list);
+      } else if (mark === 'impeccable/if') {
+        const region = open.pop();
+        if (!region) return null;
+        if (!region.hasElse) region.branches.push([]);
+        list = region.outer;
+      } else if (isRenderedNode(node)) {
+        list.push(node);
+      }
+    }
+    return open.length === 0 ? items : null;
+  }
+
+  function matchSvelteChildren(items, liveNodes) {
+    const matches = [];
+    let steps = 0;
+    const walk = (queue, at, ifNodes, pairs) => {
+      if (matches.length > 1 || ++steps > 5000) return;
+      if (queue.length === 0) {
+        const isNew = !matches.some((m) => m.ifNodes.length === ifNodes.length && m.ifNodes.every((n, i) => n === ifNodes[i]));
+        if (at === liveNodes.length && isNew) matches.push({ ifNodes, pairs });
+        return;
+      }
+      const [{ item, inIf }, ...rest] = queue;
+      if (item.branches) {
+        for (const branch of item.branches) {
+          walk([...branch.map((child) => ({ item: child, inIf: true })), ...rest], at, ifNodes, pairs);
+        }
+        return;
+      }
+      const live = liveNodes[at];
+      if (!live || !couldRenderAs(item, live)) return;
+      if (inIf) walk(rest, at + 1, [...ifNodes, live], pairs);
+      else walk(rest, at + 1, ifNodes, [...pairs, [item, live]]);
+    };
+    walk(items.map((item) => ({ item, inIf: false })), 0, [], []);
+    return matches.length === 1 && steps <= 5000 ? matches[0] : null;
+  }
+
+  function couldRenderAs(sourceNode, liveNode) {
+    if (sourceNode.nodeType !== liveNode.nodeType) return false;
+    const text = normalizePreviewText(sourceNode.textContent);
+    const isStaticText = text !== '' && !text.includes('{');
+    if (sourceNode.nodeType === 3) return !isStaticText || text === normalizePreviewText(liveNode.textContent);
+    if (sourceNode.tagName.toLowerCase() !== liveNode.tagName.toLowerCase()) return false;
+    const classes = sourceNode.getAttribute('class') || '';
+    if (!classes.includes('{') && !classes.split(/\s+/).every((c) => !c || liveNode.classList.contains(c))) return false;
+    const isLeaf = Array.from(sourceNode.childNodes).every((n) => n.nodeType === 3);
+    return !isLeaf || !isStaticText || text === normalizePreviewText(liveNode.textContent);
+  }
+
+  function isRenderedNode(node) {
+    return node.nodeType === 1 || (node.nodeType === 3 && normalizePreviewText(node.nodeValue) !== '');
   }
 
   function cloneWithoutElements(rootEl, excludedEls) {
