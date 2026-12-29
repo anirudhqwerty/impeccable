@@ -254,6 +254,7 @@ export const SUITES = {
       /^tests\/framework-fixtures/,
       /^tests\/live-e2e(\.test\.mjs|\/)/,
       /^tests\/live-static-accept\.test\.mjs$/,
+      /^tests\/live-svelte-props\.test\.mjs$/,
       /^browser-bundle\/40-overlay\.js$/,
     ],
     commands: [
@@ -261,7 +262,7 @@ export const SUITES = {
         runner: 'node',
         timeoutMs: 600000,
         forceExit: true,
-        files: ['tests/live-e2e.test.mjs', 'tests/live-top-layer.test.mjs', 'tests/live-static-accept.test.mjs'],
+        files: ['tests/live-e2e.test.mjs', 'tests/live-top-layer.test.mjs', 'tests/live-static-accept.test.mjs', 'tests/live-svelte-props.test.mjs'],
       },
     ],
   },
