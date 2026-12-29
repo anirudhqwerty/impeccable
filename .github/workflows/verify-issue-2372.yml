@@ -1,0 +1,36 @@
+name: Verify issue 2372 fixes
+on:
+  push:
+    branches: [verify/issue-2372]
+permissions:
+  contents: read
+concurrency:
+  group: verify-issue-2372
+  cancel-in-progress: false
+env:
+  IMPECCABLE_TELEMETRY_CHANNEL: test
+jobs:
+  regression:
+    name: regression (${{ matrix.ref }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ref: fix/live-partial-generation-recovery
+            file: tests/live-browser-source.test.mjs
+          - ref: fix/svelte-if-text-slots
+            file: tests/live-svelte-props.test.mjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-bun
+      - run: git log -1 --format='%H %s'
+      - run: bun install
+      - run: npx playwright install --with-deps chromium
+      - run: node --test --test-timeout=120000 ${{ matrix.file }}
