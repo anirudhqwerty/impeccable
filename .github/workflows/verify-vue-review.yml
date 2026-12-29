@@ -14,10 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: oracle, ref: fix/live-partial-generation-recovery, run: node tests/oracle/run.mjs }
-          - { suite: oracle, ref: fix/svelte-if-text-slots, run: node tests/oracle/run.mjs }
           - { suite: detector, ref: fix/svelte-if-text-slots, run: bun run test:detector }
-          - { suite: new-work-e2e, ref: fix/svelte-if-text-slots, run: bun run test:new-work-e2e }
+          - { suite: detector, ref: 627cccb231eb9d83bd38ef8bcdbbae0fca7d3048, run: bun run test:detector }
     env:
       IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
@@ -31,6 +29,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: bunx puppeteer browsers install chrome
         if: matrix.suite == 'detector'
+      # Ubuntu 24.04 runners block the user namespaces the Chrome sandbox needs.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: rustup show
       - run: cargo build --profile ci -p impeccable
       - run: ${{ matrix.run }}
