@@ -1511,6 +1511,83 @@ describe('live-browser source contracts', () => {
     );
   });
 
+  describe('a generation that landed only some of its variants (#2372)', () => {
+    const between = (from, to) => {
+      const start = SOURCE.indexOf(from);
+      const end = SOURCE.indexOf(to, start);
+      assert.ok(start !== -1 && end > start, `missing production source: ${from}`);
+      return SOURCE.slice(start, end);
+    };
+    const doneCase = between("        case 'done':", "        case 'complete':");
+    const helper = SOURCE.match(/function awaitsFinishedVariants\(\) \{[\s\S]*?\n  \}/)?.[0] || '';
+    const recover = between('function recoverMissedGenerationCompletion(', '  function saveSession()');
+    const triggers = {
+      done: "onDone({ type: 'done', id: 'ab12cd34', file: 'index.html' })",
+      reconnect: "recoverMissedGenerationCompletion([{ id: 'ab12cd34', generationCompletedAt: 1, sourceFile: 'index.html' }])",
+    };
+
+    function run(trigger, live, whileSettling) {
+      const reads = [];
+      const timers = [];
+      const context = {
+        state: 'CYCLING', expectedVariants: 3, arrivedVariants: 1, currentSessionId: 'ab12cd34',
+        currentPreviewMode: null, currentPreviewFile: null, currentSourceFile: 'index.html',
+        maybeCompleteSteer: () => false, rememberSessionFileMeta() {}, isTerminalSessionSummary: () => false,
+        isFrameworkComponentPreviewMode: () => false, completeParameterGenerationIfReady() {}, showToast() {},
+        injectVariantsFromSource: (file, id, opts) => reads.push([file, id, opts.generationCompleted]),
+        setTimeout: (fn) => timers.push(fn), console: { log() {} },
+        ...live,
+      };
+      runInNewContext(`${helper}\n${recover}\nfunction onDone(msg) { switch (msg.type) {\n${doneCase}\n} }\n${triggers[trigger]}`, context);
+      Object.assign(context, whileSettling);
+      timers.forEach((fn) => fn());
+      return reads;
+    }
+
+    for (const trigger of Object.keys(triggers)) {
+      it(`reads the missing variants from source (${trigger})`, () => {
+        assert.deepEqual(run(trigger), [['index.html', 'ab12cd34', true]]);
+      });
+      it(`still reads them when none arrived (${trigger})`, () => {
+        assert.equal(run(trigger, { state: 'GENERATING', arrivedVariants: 0 }).length, 1);
+      });
+      it(`leaves a full set, late HMR and an accept in flight alone (${trigger})`, () => {
+        assert.deepEqual(run(trigger, { arrivedVariants: 3 }), []);
+        assert.deepEqual(run(trigger, {}, { arrivedVariants: 3 }), []);
+        assert.deepEqual(run(trigger, {}, { state: 'SAVING' }), []);
+        assert.deepEqual(run(trigger, {}, { currentSessionId: 'ffffffff' }), []);
+      });
+    }
+
+    async function readSource(inSource) {
+      const variants = (n) => ({ length: n });
+      const srcWrapper = { cloneNode: () => ({ cloned: true }), querySelectorAll: () => variants(inSource) };
+      const swapped = [];
+      let completed = 0;
+      const context = {
+        state: 'CYCLING', arrivedVariants: 1, currentSessionId: 'ab12cd34', PORT: 1, TOKEN: 't',
+        isSvelteComponentManifestPath: () => false, rememberSessionFileMeta() {}, showToast() {}, console,
+        findVariantsWrapper: () => ({ parentElement: { replaceChild: (next) => swapped.push(next) } }),
+        completeSourceInjection: () => { completed++; },
+        DOMParser: class { parseFromString() { return { querySelector: () => srcWrapper }; } },
+        fetch: async () => ({ ok: true, text: async () => '<html></html>' }),
+      };
+      const functions = between('function isCompiledTemplateSourceFile(', 'function sourceHasSessionWrapper(')
+        + between('function injectVariantsFromSource(', 'function buildSvelteExpressionTextMap');
+      runInNewContext(`${functions}\ninjectVariantsFromSource('index.html', 'ab12cd34', { generationCompleted: true })`, context);
+      await new Promise((resolve) => setImmediate(resolve));
+      return { swapped: swapped.length, completed };
+    }
+
+    it('swaps the page wrapper for a source that holds more variants', async () => {
+      assert.deepEqual(await readSource(3), { swapped: 1, completed: 1 });
+    });
+
+    it('keeps the wrapper being cycled when the source has nothing new', async () => {
+      assert.deepEqual(await readSource(1), { swapped: 0, completed: 0 });
+    });
+  });
+
   it('resolves relative font sources against their stylesheet before inlining them (#1313)', async () => {
     const start = SOURCE.indexOf('const FONT_EXT_RE');
     const end = SOURCE.indexOf('// True if `s` is a computed color string', start);
