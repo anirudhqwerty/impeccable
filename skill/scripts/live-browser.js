@@ -6775,6 +6775,10 @@
 
         const existingWrapper = findVariantsWrapper(sessionId);
         if (existingWrapper) {
+          // The person is already cycling this wrapper: replace it only for a
+          // source that holds more variants than the page.
+          if (opts.generationCompleted && state === 'CYCLING'
+              && srcWrapper.querySelectorAll('[data-impeccable-variant]:not([data-impeccable-variant="original"])').length <= arrivedVariants) return;
           const wrapper = srcWrapper.cloneNode(true);
           existingWrapper.parentElement.replaceChild(wrapper, existingWrapper);
           completeSourceInjection(wrapper, sessionId, { ...opts, filePath });
@@ -7985,10 +7989,9 @@
             break;
           }
           // Source fallback when HMR did not land variants in this tab.
-          if (msg.file && msg.id && state === 'GENERATING' && msg.id === currentSessionId) {
+          if (msg.file && msg.id && msg.id === currentSessionId && awaitsFinishedVariants()) {
             setTimeout(() => {
-              if (arrivedVariants >= expectedVariants && expectedVariants > 0) return;
-              if (state !== 'GENERATING' || msg.id !== currentSessionId) return;
+              if (msg.id !== currentSessionId || !awaitsFinishedVariants()) return;
               injectVariantsFromSource(msg.file, msg.id, { generationCompleted: true });
             }, 750);
             break;
@@ -10029,6 +10032,13 @@ void main() {
     return restoreSessionWithoutWrapper(reason || 'sse_connected', activeSessions);
   }
 
+  // Whether a finished generation still owes this tab variants. The first one
+  // to land moves the session to CYCLING, so a partly delivered set waits there.
+  function awaitsFinishedVariants() {
+    if (state !== 'GENERATING' && state !== 'CYCLING') return false;
+    return arrivedVariants <= 0 || arrivedVariants < expectedVariants;
+  }
+
   // Self-heal on SSE (re)connect. The preflight scaffold write triggers a
   // framework full-reload (Astro reloads pages for any .astro edit); if the
   // agent's variant write + `done` broadcast land while this page is
@@ -10039,12 +10049,11 @@ void main() {
   // variants from source when behind. Mirrors the `done` handler's source
   // fallback, including its give-HMR-the-first-chance settle delay.
   function recoverMissedGenerationCompletion(activeSessions) {
-    if (!currentSessionId || state !== 'GENERATING') return;
+    if (!currentSessionId || !awaitsFinishedVariants()) return;
     if (!Array.isArray(activeSessions)) return;
     const summary = activeSessions.find((session) => session?.id === currentSessionId);
     if (!summary?.generationCompletedAt || summary.generationCanceled) return;
     if (isTerminalSessionSummary(summary)) return;
-    if (arrivedVariants > 0 && arrivedVariants >= expectedVariants) return;
     rememberSessionFileMeta(summary);
     const sessionId = currentSessionId;
     const file = isFrameworkComponentPreviewMode(currentPreviewMode)
@@ -10053,8 +10062,7 @@ void main() {
     if (!file) return;
     console.log('[impeccable] Reconnected after generation completed; recovering variants from source.');
     setTimeout(() => {
-      if (sessionId !== currentSessionId || state !== 'GENERATING') return;
-      if (arrivedVariants > 0 && arrivedVariants >= expectedVariants) return;
+      if (sessionId !== currentSessionId || !awaitsFinishedVariants()) return;
       injectVariantsFromSource(file, sessionId, { generationCompleted: true });
     }, 750);
   }
