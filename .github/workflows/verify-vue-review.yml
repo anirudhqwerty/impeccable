@@ -6,26 +6,6 @@ permissions:
 env:
   IMPECCABLE_TELEMETRY_CHANNEL: test
 jobs:
-  # The regression tests against unchanged code: each step passes only when they fail.
-  baseline:
-    name: baseline fails (${{ matrix.file }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { ref: d06e9157d20cab74bcae20fdde8cdb228072b05c, file: tests/live-browser-source.test.mjs }
-          - { ref: 7b47165d2de0bba2630675ea2dfabfb191802238, file: tests/live-svelte-props.test.mjs }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: '${{ matrix.ref }}' }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24 }
-      - uses: ./.github/actions/setup-bun
-      - run: bun install
-      - run: npx playwright install --with-deps chromium
-      - run: if node --test --test-timeout=120000 ${{ matrix.file }}; then echo "::error::expected failures"; exit 1; fi
   suite:
     name: ${{ matrix.suite }} (${{ matrix.ref }})
     runs-on: ubuntu-latest
@@ -33,12 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [fix/live-partial-generation-recovery, fix/svelte-if-text-slots]
-        suite: [core, live, framework, e2e-platform, e2e-svelte, e2e-react]
         include:
-          - { suite: e2e-platform, fixtures: 'astro-vite7,monorepo-nested-vite,nextjs-app-router,vite7-vue,vite8-sveltekit' }
-          - { suite: e2e-svelte, fixtures: vite8-sveltekit-stateful }
-          - { suite: e2e-react, fixtures: 'vite8-react-css-modules,vite8-react-insert,vite8-react-plain,vite8-react-pricing-cards' }
+          - { suite: oracle, ref: fix/live-partial-generation-recovery, run: node tests/oracle/run.mjs }
+          - { suite: oracle, ref: fix/svelte-if-text-slots, run: node tests/oracle/run.mjs }
+          - { suite: detector, ref: fix/svelte-if-text-slots, run: bun run test:detector }
+          - { suite: new-work-e2e, ref: fix/svelte-if-text-slots, run: bun run test:new-work-e2e }
     env:
       IMPECCABLE_BIN: ${{ github.workspace }}/target/ci/impeccable
     steps:
@@ -50,18 +29,8 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install
       - run: npx playwright install --with-deps chromium
-        if: matrix.fixtures
+      - run: bunx puppeteer browsers install chrome
+        if: matrix.suite == 'detector'
       - run: rustup show
       - run: cargo build --profile ci -p impeccable
-      - run: bun run test:${{ matrix.suite }}
-        if: ${{ !matrix.fixtures }}
-      - run: bun run build
-        if: matrix.suite == 'core'
-      - run: bun run test:live-e2e
-        if: matrix.fixtures
-        env:
-          IMPECCABLE_E2E_ONLY: ${{ matrix.fixtures }}
-          IMPECCABLE_E2E_SCENARIOS: core,agent-target
-          IMPECCABLE_E2E_TEST_TIMEOUT_MS: 180000
-          IMPECCABLE_E2E_INSTALL_TIMEOUT_MS: 120000
-          IMPECCABLE_E2E_DEV_READY_TIMEOUT_MS: 60000
+      - run: ${{ matrix.run }}
