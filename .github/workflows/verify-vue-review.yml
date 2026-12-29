@@ -1,7 +1,6 @@
 name: Verify issue 2372 fixes
 on:
-  push:
-    branches: [verify/issue-2372]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
